@@ -8,7 +8,7 @@ from apps.sync_central.services.publicador import publicar_todos
 from apps.identidad.services.sucursales import crear_sucursal
 from apps.identidad.services.roles import crear_rol, crear_permiso, reemplazar_permisos_rol
 from apps.identidad.services.empleados import crear_empleado
-from apps.identidad.services.asignaciones import asignar_rol_sucursal
+from apps.identidad.services.asignaciones import asignar_rol_sucursal, desactivar_asignacion
 
 
 @override_settings(DEBUG=False)
@@ -72,3 +72,26 @@ class SyncCentralTest(TestCase):
     def test_http_rechazado(self):
         r = self.client.get('/api/v1/sync/bootstrap/', secure=False, **self.headers)
         self.assertEqual(r.status_code, 401)
+
+    def test_baja_entre_cursor_y_snapshot_conserva_evento_de_revocacion(self):
+        """Central entrega bajas compactas aunque el snapshot nuevo las omita."""
+        antes = self.client.get('/api/v1/sync/bootstrap/', secure=True, **self.headers)
+        self.assertEqual(antes.status_code, 200)
+        cursor_antes = antes.data['cursor']
+        desactivar_asignacion(asignacion_uuid=self.asignacion.pk)
+        despues = self.client.get('/api/v1/sync/bootstrap/', secure=True, **self.headers)
+        self.assertEqual(despues.status_code, 200)
+        self.assertEqual(despues.data['asignaciones'], [])
+        cambios = self.client.get(
+            f'/api/v1/sync/cambios/?cursor={cursor_antes}', secure=True, **self.headers
+        )
+        self.assertEqual(cambios.status_code, 200)
+        bajas = [e for e in cambios.data['events']
+                 if e['entity'] == 'asignacion' and e['operation'] == 'deactivated']
+        self.assertEqual(len(bajas), 1)
+        baja = bajas[0]
+        self.assertEqual(baja['entity_uuid'], str(self.asignacion.pk))
+        self.assertEqual(baja['payload']['uuid'], str(self.asignacion.pk))
+        self.assertEqual(baja['payload']['sucursal_uuid'], str(self.sucursal.pk))
+        self.assertIs(baja['payload']['activa'], False)
+        self.assertNotIn('empleado', baja['payload'])
